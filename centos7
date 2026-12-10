@@ -1,0 +1,73 @@
+#!/bin/bash
+
+# Paket listesini güncelle ve temel araçları kur
+yum update -y
+yum install -y epel-release
+yum install -y sudo curl bash screen wget gcc gcc-c++ make cmake3 openssl
+
+# CMake 3 için sembolik bağlantı (bazı betikler cmake arar)
+ln -sf /usr/bin/cmake3 /usr/local/bin/cmake
+
+# BadVPN kurulumu ve derlemesi
+cd /root
+wget https://github.com/megaster1/kendim/raw/main/badvpn-1.999.130.tar.gz
+tar xf badvpn-1.999.130.tar.gz
+cd /root/badvpn-1.999.130/
+cmake /root/badvpn-1.999.130 -DBUILD_NOTHING_BY_DEFAULT=1 -DBUILD_UDPGW=1
+make && make install
+
+# Temizlik
+cd /root
+rm -rf /root/badvpn-1.999.130 /root/badvpn-1.999.130.tar.gz
+
+# videocall kullanıcısı ve systemd servisi
+useradd -r -s /bin/false videocall 2>/dev/null || true
+
+cat > /etc/systemd/system/videocall.service << 'ENDOFFILE'
+[Unit]
+Description=UDP forwarding for badvpn-tun2socks
+After=nss-lookup.target
+
+[Service]
+ExecStart=/usr/local/bin/badvpn-udpgw --loglevel none --listen-addr 127.0.0.1:7300 --max-clients 999
+User=videocall
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+ENDOFFILE
+
+systemctl daemon-reload
+systemctl enable videocall
+systemctl start videocall
+
+# Stunnel kurulumu ve sertifika oluşturma
+yum install -y stunnel
+mkdir -p /etc/stunnel
+cd /etc/stunnel
+
+openssl genrsa -out key.pem 2048
+openssl req -new -x509 -key key.pem -out cert.pem -days 1095 -subj "/C=TR/ST=Samsun/L=Samsun/O=Server/CN=localhost"
+cat key.pem cert.pem > /etc/stunnel/stunnel.pem
+chmod 600 /etc/stunnel/stunnel.pem
+
+# Stunnel yapılandırması
+cat > /etc/stunnel/stunnel.conf << 'ENDOFFILE'
+cert = /etc/stunnel/stunnel.pem
+pid = /var/run/stunnel.pid
+client = no
+
+[ssh]
+accept = 443
+connect = 127.0.0.1:22
+ENDOFFILE
+
+# Güvenlik duvarı (firewalld aktifse 443 portunu aç)
+if systemctl is-active --quiet firewalld; then
+    firewall-cmd --permanent --add-port=443/tcp
+    firewall-cmd --reload
+fi
+
+# Stunnel servisini başlat (CentOS 7'de unit adı genelde stunnel veya stunnel@ssh şeklindedir)
+systemctl enable stunnel 2>/dev/null || true
+systemctl start stunnel 2>/dev/null || /usr/bin/stunnel /etc/stunnel/stunnel.conf
